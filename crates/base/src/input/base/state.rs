@@ -449,6 +449,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) validated_token_edit: bool,
     pub(super) document_revision: u64,
     pub(super) token_presentation: super::InlineTokenPresentation,
+    pub(super) inline_highlights: Vec<crate::input::TextDecoration>,
     pub(super) token_layout_cache: Option<Box<super::token_presentation::TokenLayoutCache>>,
     /// Real per-frame bounds of the placed token elements, keyed by token
     /// start offset; used for hover payloads and stale-hover reconciliation.
@@ -990,6 +991,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             validated_token_edit: false,
             document_revision: 0,
             token_presentation: Default::default(),
+            inline_highlights: Vec::new(),
             token_bounds: Default::default(),
             hovered_token: None,
             pending_token_hover_exits: Vec::new(),
@@ -1114,6 +1116,33 @@ impl<M: InputModeKind> InputBaseState<M> {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Style ranges of the text in any mode, keeping it ordinary editable text.
+    /// The ranges aren't moved by edits, so set them again whenever the text changes.
+    pub fn set_inline_highlights(&mut self, highlights: Vec<crate::input::TextDecoration>) {
+        self.inline_highlights = highlights;
+    }
+
+    /// The inline highlight at a window position, with where it was last drawn.
+    pub fn inline_highlight_at(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Range<usize>, Bounds<Pixels>)> {
+        let index = EntityInputHandler::character_index_for_point(self, position, window, cx)?;
+        let offset = self.range_from_utf16(&(index..index)).start;
+        let range = self
+            .inline_highlights
+            .iter()
+            .map(|highlight| highlight.range.clone())
+            .find(|range| range.start <= offset && offset <= range.end)?;
+        let element = self.last_bounds?;
+        let range_utf16 = self.range_to_utf16(&range);
+        let bounds =
+            EntityInputHandler::bounds_for_range(self, range_utf16, element, window, cx)?;
+        bounds.contains(&position).then_some((range, bounds))
     }
 
     /// Install the parser/highlighter adapter used by code-editor mode.

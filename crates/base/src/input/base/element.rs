@@ -2597,7 +2597,11 @@ impl<M: InputModeKind> TextElement<M> {
                     .then(|| {
                         compose_decoration_collections(
                             Vec::new(),
-                            state.extras.decoration_layers().into_iter(),
+                            state
+                                .extras
+                                .decoration_layers()
+                                .into_iter()
+                                .chain([state.inline_highlights.as_slice()]),
                             visible_byte_range,
                         )
                     })
@@ -2609,7 +2613,11 @@ impl<M: InputModeKind> TextElement<M> {
                 .then(|| {
                     compose_decoration_collections(
                         Vec::new(),
-                        state.extras.decoration_layers().into_iter(),
+                        state
+                            .extras
+                            .decoration_layers()
+                            .into_iter()
+                            .chain([state.inline_highlights.as_slice()]),
                         visible_byte_range,
                     )
                 })
