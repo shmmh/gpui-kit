@@ -13,9 +13,22 @@ use super::{
 pub struct SearchMatcher {
     text: Rope,
     pub query: Option<AhoCorasick>,
+    /// Used instead of `query` for whole words and regular expressions.
+    pattern: Option<regex::Regex>,
+    pattern_error: Option<String>,
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
+}
+
+/// How [`InputBaseState::set_search_options`] should match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case_insensitive: bool,
+    /// Only where the query stands as a word of its own.
+    pub whole_word: bool,
+    /// The query is a regular expression.
+    pub regex: bool,
 }
 
 /// One search over an input: the query, how the built-in panel shows it, and
@@ -172,6 +185,36 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// A changed query or case mode starts at the current viewport. Setting
     /// the same query and case mode again retains the current occurrence.
+    pub fn set_search_options(
+        &mut self,
+        query: impl Into<String>,
+        options: SearchOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let query = query.into();
+        if !options.whole_word && !options.regex {
+            self.search_session.matcher.clear_pattern();
+            self.set_search_query(query, options.case_insensitive, cx);
+            return;
+        }
+        self.search_session.anchor_offset = self
+            .last_layout
+            .as_ref()
+            .map(|layout| layout.visible_range_offset.start);
+        self.search_session.activate();
+        self.search_session.query.clone_from(&query);
+        self.search_session.case_insensitive = options.case_insensitive;
+        self.search_session.matcher.update_pattern(&query, options);
+        self.search_session.matcher.update(&self.text);
+        if let Some(anchor) = self.search_session.anchor_offset {
+            self.search_session.matcher.update_cursor_by_offset(anchor);
+        }
+        cx.notify();
+    }
+
+    /// Set the search query and highlight its matches.
+    ///
+    /// See [`Self::set_search_options`] to match whole words or a regular expression.
     pub fn set_search_query(
         &mut self,
         query: impl Into<String>,
@@ -332,6 +375,8 @@ impl SearchMatcher {
         Self {
             text: "".into(),
             query: None,
+            pattern: None,
+            pattern_error: None,
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
@@ -348,7 +393,46 @@ impl SearchMatcher {
         self.update_matches();
     }
 
+    /// Stops matching by whole word or regular expression.
+    pub fn clear_pattern(&mut self) {
+        self.pattern = None;
+        self.pattern_error = None;
+    }
+
+    /// Why the regular expression can't be used, while it can't.
+    pub fn pattern_error(&self) -> Option<&str> {
+        self.pattern_error.as_deref()
+    }
+
+    fn update_pattern(&mut self, query: &str, options: SearchOptions) {
+        self.query = None;
+        self.pattern = None;
+        self.pattern_error = None;
+        if !query.is_empty() {
+            let source = if options.regex {
+                query.to_owned()
+            } else {
+                regex::escape(query)
+            };
+            let source = if options.whole_word {
+                format!("\\b(?:{source})\\b")
+            } else {
+                source
+            };
+            match regex::RegexBuilder::new(&source)
+                .case_insensitive(options.case_insensitive)
+                .multi_line(true)
+                .build()
+            {
+                Ok(pattern) => self.pattern = Some(pattern),
+                Err(error) => self.pattern_error = Some(error.to_string()),
+            }
+        }
+        self.update_matches();
+    }
+
     pub fn update_query(&mut self, query: &str, case_insensitive: bool) {
+        self.clear_pattern();
         self.query = (!query.is_empty()).then(|| {
             AhoCorasick::builder()
                 .ascii_case_insensitive(case_insensitive)
@@ -427,7 +511,16 @@ impl SearchMatcher {
 
     fn update_matches(&mut self) {
         let mut ranges = Vec::new();
-        if let Some(query) = &self.query {
+        if let Some(pattern) = &self.pattern {
+            let text = self.text.to_string();
+            // Something that matches nothing, like `x*`, would otherwise match everywhere.
+            ranges.extend(
+                pattern
+                    .find_iter(&text)
+                    .filter(|found| !found.is_empty())
+                    .map(|found| found.range()),
+            );
+        } else if let Some(query) = &self.query {
             let text = self.text.to_string();
             ranges.extend(
                 query
@@ -471,6 +564,64 @@ impl DoubleEndedIterator for SearchMatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found(text: &str, query: &str, options: SearchOptions) -> Vec<Range<usize>> {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from(text));
+        matcher.update_pattern(query, options);
+        matcher.matched_ranges().as_ref().clone()
+    }
+
+    #[test]
+    fn whole_words_leave_out_longer_words() {
+        let options = SearchOptions {
+            whole_word: true,
+            ..SearchOptions::default()
+        };
+        assert_eq!(found("cat concat cat.", "cat", options), [0..3, 11..14]);
+        // The query isn't read as a pattern unless asked.
+        assert!(found("cat", "c.t", options).is_empty());
+    }
+
+    #[test]
+    fn regular_expressions_find_their_matches() {
+        let options = SearchOptions {
+            regex: true,
+            ..SearchOptions::default()
+        };
+        assert_eq!(found("a1 b22", r"\d+", options), [1..2, 4..6]);
+        assert_eq!(found("x\ny", "^y", options), [2..3]);
+        assert!(found("abc", "z*", options).is_empty());
+    }
+
+    #[test]
+    fn case_can_be_ignored_or_not() {
+        let mut options = SearchOptions {
+            regex: true,
+            ..SearchOptions::default()
+        };
+        assert!(found("ABC", "abc", options).is_empty());
+        options.case_insensitive = true;
+        assert_eq!(found("ABC", "abc", options), [0..3]);
+    }
+
+    #[test]
+    fn a_bad_regular_expression_says_so_and_finds_nothing() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("abc"));
+        matcher.update_pattern(
+            "(",
+            SearchOptions {
+                regex: true,
+                ..SearchOptions::default()
+            },
+        );
+        assert!(matcher.pattern_error().is_some());
+        assert!(matcher.is_empty());
+        matcher.update_query("b", false);
+        assert!(matcher.pattern_error().is_none());
+        assert_eq!(matcher.len(), 1);
+    }
 
     #[test]
     fn finds_navigates_and_preserves_replacement_position() {
