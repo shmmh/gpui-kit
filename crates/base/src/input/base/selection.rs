@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use ropey::Rope;
 use sum_tree::Bias;
 
-use super::{InputBaseState, RopeExt as _};
+use super::{InputBaseState, RopeExt as _, cursor::CursorSelection};
 use crate::text_boundary::word_range_from_chars;
 
 /// Unique identifier for a cursor/selection.
@@ -40,6 +40,25 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.set_selection(range.start, range.end);
         self.selected_word_range = Some(*self.active_selection());
         cx.notify()
+    }
+
+    /// Where a drag that began on a double-clicked `word` reaches when the
+    /// pointer is at `offset`: the far end of the word under the pointer.
+    ///
+    /// Going right it looks at the character left of the pointer, so a word
+    /// only joins once the pointer is actually inside it. Masked text has no
+    /// words, and its `word` already covers everything.
+    pub(super) fn word_drag_offset(&self, offset: usize, word: CursorSelection) -> usize {
+        if offset > word.end {
+            let inside = self.text.clip_offset(offset - 1, Bias::Left);
+            TextSelector::word_range(&self.text, inside)
+                .map_or(offset, |range| range.end.max(offset))
+        } else if offset < word.start {
+            TextSelector::word_range(&self.text, offset)
+                .map_or(offset, |range| range.start.min(offset))
+        } else {
+            offset
+        }
     }
 
     /// Select the line at the given offset on triple-click.

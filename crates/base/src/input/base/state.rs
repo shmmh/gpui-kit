@@ -19,7 +19,6 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use sum_tree::Bias;
-use unicode_segmentation::*;
 
 use super::{
     DiagnosticSet, DisplayMap, InputContextMenuCapabilities, InputEditorStyle,
@@ -1140,8 +1139,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             .find(|range| range.start <= offset && offset <= range.end)?;
         let element = self.last_bounds?;
         let range_utf16 = self.range_to_utf16(&range);
-        let bounds =
-            EntityInputHandler::bounds_for_range(self, range_utf16, element, window, cx)?;
+        let bounds = EntityInputHandler::bounds_for_range(self, range_utf16, element, window, cx)?;
         bounds.contains(&position).then_some((range, bounds))
     }
 
@@ -1903,11 +1901,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
         // FIXME: Avoid to_string
         let left_part = self.text.slice(0..offset).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
-            .rfind(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let target = crate::text_boundary::previous_word_stop(&left_part);
         self.token_boundary(target, Bias::Left)
     }
 
@@ -1920,11 +1914,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
         let right_part = self.text.slice(offset..self.text.len()).to_string();
-
-        let target = UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
-            .find(|(_, s)| !s.trim_start().is_empty())
-            .map(|(i, s)| offset + i + s.len())
-            .unwrap_or(self.text.len());
+        let target = offset + crate::text_boundary::next_word_stop(&right_part);
         self.token_boundary(target, Bias::Right)
     }
 
@@ -3847,6 +3837,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.cursor_line_end_affinity = line_end_affinity;
         let offset = self.cursor_boundary(offset, Bias::Left);
         let word_range = self.selected_word_range;
+        let offset = word_range.map_or(offset, |word| self.word_drag_offset(offset, word));
         Self::extend_selection(self.active_selection_mut(), offset, word_range);
         let range = self.normalize_token_range(self.selected_range());
         self.set_selection(range.start, range.end);
@@ -8382,6 +8373,74 @@ mod tests {
                 state.set_value("aaa bbb ccc", window, cx);
                 state.select_word(9, window, cx);
                 assert_eq!(state.selected_range(), 8..11);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_dragging_from_a_double_clicked_word_takes_whole_words(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("aaaa-bbbb-cccc", window, cx);
+
+                // Going right: into a word takes it to its end.
+                state.select_word(1, window, cx);
+                assert_eq!(state.selected_range(), 0..4);
+                state.select_to(11, cx);
+                assert_eq!(state.selected_range(), 0..14);
+                // Back again gives up the words passed, never the first one.
+                state.select_to(6, cx);
+                assert_eq!(state.selected_range(), 0..9);
+                state.select_to(2, cx);
+                assert_eq!(state.selected_range(), 0..4);
+
+                // Going left from a word in the middle keeps all of that word.
+                state.select_word(6, window, cx);
+                assert_eq!(state.selected_range(), 5..9);
+                state.select_to(2, cx);
+                assert_eq!(state.selected_range(), 0..9);
+                state.select_to(12, cx);
+                assert_eq!(state.selected_range(), 5..14);
+
+                // Reaching a word's edge doesn't take the next one yet.
+                state.select_word(1, window, cx);
+                state.select_to(10, cx);
+                assert_eq!(state.selected_range(), 0..10);
+
+                // A plain drag still goes by character.
+                state.set_selected_range(0..0, cx);
+                state.selected_word_range = None;
+                state.select_to(11, cx);
+                assert_eq!(state.selected_range(), 0..11);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn test_word_delete_stops_at_punctuation(cx: &mut TestAppContext) {
+        let input_view = InputView::build(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("user_id:42", window, cx);
+                state.set_selected_range(10..10, cx);
+                for left in ["user_id:", "user_id", "user_", "user", ""] {
+                    state.delete_previous_word(&DeleteToPreviousWordStart, window, cx);
+                    assert_eq!(state.value(), left);
+                }
+
+                state.set_value("user_id:42", window, cx);
+                state.set_selected_range(0..0, cx);
+                for left in ["_id:42", "id:42", ":42", "42", ""] {
+                    state.delete_next_word(&DeleteToNextWordEnd, window, cx);
+                    assert_eq!(state.value(), left);
+                }
             });
         });
     }
