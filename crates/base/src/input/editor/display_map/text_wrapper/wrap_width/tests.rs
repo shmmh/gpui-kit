@@ -41,7 +41,7 @@ fn resize(wrapper: &mut TextWrapper, text: &Rope, width: Pixels, reuse: bool) ->
     wrapper.update_lines(
         text,
         &(0..text.len()),
-        text,
+        text.len(),
         reuse,
         &mut |line, width, _| {
             calls += 1;
@@ -127,7 +127,7 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
     cx.update(|cx| {
         let text = Rope::from("short\n    a longer line containing 中文 and fi\nlast\n");
         let mut cached = TextWrapper::new(font("Arial"), px(14.), Some(px(1000.)));
-        cached.update(&text, &(0..0), &text, cx);
+        cached.update(&text, &(0..0), text.len(), cx);
         MEASURED_LINES.with(|count| count.set(0));
         for width in (800..1000).rev() {
             cached.set_wrap_width(Some(px(width as f32)), cx);
@@ -146,7 +146,7 @@ fn resize_reuses_measured_lines_and_invalidates_edits_fonts_indent_and_tokens(
         cached.update(
             &edited,
             &(0..5),
-            &Rope::from("edited 中文😀 new line\ninserted"),
+            "edited 中文😀 new line\ninserted".len(),
             cx,
         );
         cached.set_wrap_width(Some(px(82.5)), cx);
@@ -171,7 +171,7 @@ fn assert_cold(cached: &TextWrapper, cx: &mut App) {
     cold.wrapping_indent = cached.wrapping_indent;
     cold.tab_size = cached.tab_size;
     cold.inline_metrics = cached.inline_metrics.clone();
-    cold.update(&cached.text, &(0..0), &cached.text, cx);
+    cold.update(&cached.text, &(0..0), cached.text.len(), cx);
     assert_eq!(rows(cached), rows(&cold));
 }
 
@@ -201,7 +201,7 @@ fn native_cached_resize_matches_original_word_and_grapheme_breaks() {
                         let source = Rope::from(text);
                         let mut cached = TextWrapper::new(font.clone(), font_size, Some(px(500.)));
                         cached.wrapping_indent = indent;
-                        cached.update(&source, &(0..0), &source, cx);
+                        cached.update(&source, &(0..0), source.len(), cx);
                         // Reuse the same warm wrapper across tab-size changes as well as widths.
                         for tab_size in [2, 8, 4, 0, 4] {
                             cached.set_tab_size(tab_size, cx);
@@ -281,7 +281,7 @@ fn native_tab_size_changes_invalidate_warm_wrap_caches() {
         let source = Rope::from("ab\tc\tde\n\txy\tz");
         let mut cached = TextWrapper::new(font, font_size, Some(width));
         cached.set_tab_size(2, cx);
-        cached.update(&source, &(0..0), &source, cx);
+        cached.update(&source, &(0..0), source.len(), cx);
         let narrow_stops = rows(&cached);
         MEASURED_LINES.with(|count| count.set(0));
         assert!(cached.set_tab_size(8, cx));

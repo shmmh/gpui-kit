@@ -563,7 +563,7 @@ impl TextWrapper {
             return;
         }
         let text = self.text.clone();
-        self.update_wrapped(&text, &(0..text.len()), &text, width_only, cx);
+        self.update_wrapped(&text, &(0..text.len()), text.len(), width_only, cx);
     }
 
     pub(crate) fn set_wrapping_indent(&mut self, wrapping_indent: WrappingIndent, cx: &mut App) {
@@ -611,17 +611,17 @@ impl TextWrapper {
     ///
     /// - `changed_text`: The text [`Rope`] that has changed.
     /// - `range`: The `selected_range` before change.
-    /// - `new_text`: The inserted text.
+    /// - `new_len`: The byte length of the inserted text.
     /// - `force`: Whether to force the update, if false, the update will be skipped if the text is the same.
     /// - `cx`: The application context.
     pub(crate) fn update(
         &mut self,
         changed_text: &Rope,
         range: &Range<usize>,
-        new_text: &Rope,
+        new_len: usize,
         cx: &mut App,
     ) {
-        self.update_wrapped(changed_text, range, new_text, false, cx);
+        self.update_wrapped(changed_text, range, new_len, false, cx);
     }
 
     /// Only width changes reuse rows and measurements; edits, fonts, tab stops and inline metrics remeasure.
@@ -629,7 +629,7 @@ impl TextWrapper {
         &mut self,
         changed_text: &Rope,
         range: &Range<usize>,
-        new_text: &Rope,
+        new_len: usize,
         reuse_widths: bool,
         cx: &mut App,
     ) {
@@ -649,7 +649,7 @@ impl TextWrapper {
         self.update_lines(
             changed_text,
             range,
-            new_text,
+            new_len,
             reuse_widths,
             &mut |line_str, wrap_width, line_start| {
                 let mut fragments = Vec::new();
@@ -775,12 +775,7 @@ impl TextWrapper {
         for row in rows {
             let start = text.line_start_offset(row);
             let end = text.line_end_offset(row);
-            self.update(
-                &text,
-                &(start..end),
-                &Rope::from(text.slice(start..end).to_string()),
-                cx,
-            );
+            self.update(&text, &(start..end), end - start, cx);
         }
     }
 
@@ -798,7 +793,7 @@ impl TextWrapper {
         self.update_lines(
             changed_text,
             range,
-            new_text,
+            new_text.len(),
             false,
             &mut |text, width, start| MeasuredWrap::uncached(wrap_line(text, width, start)),
         );
@@ -809,7 +804,7 @@ impl TextWrapper {
         &mut self,
         changed_text: &Rope,
         range: &Range<usize>,
-        new_text: &Rope,
+        new_len: usize,
         reuse_widths: bool,
         wrap_line: &mut F,
     ) where
@@ -825,7 +820,7 @@ impl TextWrapper {
         // To add the new lines.
         let new_start_row = changed_text.offset_to_point(range.start).row;
         let new_end_row = changed_text
-            .offset_to_point(range.start + new_text.len())
+            .offset_to_point(range.start + new_len)
             .row;
 
         let mut new_lines: Vec<LineEntry> = Vec::new();
@@ -962,7 +957,7 @@ impl TextWrapper {
     ///
     /// If the `text` is the same as the current text, do nothing.
     fn update_all(&mut self, text: &Rope, cx: &mut App) {
-        self.update(text, &(0..text.len()), &text, cx);
+        self.update(text, &(0..text.len()), text.len(), cx);
     }
 
     /// Return display point (with soft wrap) from the given byte offset in the text.
@@ -1492,8 +1487,8 @@ mod tests {
             for value in ["abcd的", "abcd的s", "abcd的ss", "abcd的s", "abcd的"] {
                 let text = Rope::from(value);
                 let start = previous.len().min(text.len());
-                let inserted = Rope::from(text.slice(start..).to_string());
-                wrapper.update(&text, &(start..previous.len()), &inserted, cx);
+                let inserted = text.len() - start;
+                wrapper.update(&text, &(start..previous.len()), inserted, cx);
                 let expected = if value.ends_with('s') {
                     vec![0..prefix.len(), prefix.len()..value.len()]
                 } else {
@@ -1531,7 +1526,7 @@ mod tests {
                 assert!(shaped_width(value, &font, font_size, cx) > width);
                 let text = Rope::from(value);
                 let mut wrapper = TextWrapper::new(font.clone(), font_size, Some(width));
-                wrapper.update(&text, &(0..0), &text, cx);
+                wrapper.update(&text, &(0..0), text.len(), cx);
                 assert_eq!(
                     wrapper.line(0).unwrap().wrapped_lines.as_slice(),
                     [0..prefix.len(), prefix.len()..value.len()]
