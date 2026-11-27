@@ -217,11 +217,11 @@ impl DisplayMap {
         &mut self,
         changed_text: &Rope,
         range: &Range<usize>,
-        new_text: &Rope,
+        new_len: usize,
         cx: &mut App,
     ) {
         self.wrap_map
-            .on_text_changed(changed_text, range, new_text, cx);
+            .on_text_changed(changed_text, range, new_len, cx);
         self.rebuild_fold_projection();
     }
 

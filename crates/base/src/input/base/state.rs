@@ -4369,7 +4369,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.display_map
                 .adjust_folds_for_edit(&old_text, range, new_text);
             self.display_map
-                .on_text_changed(&self.text, range, &Rope::from(*new_text), cx);
+                .on_text_changed(&self.text, range, new_text.len(), cx);
 
             let edit = super::mode::replacement_input_edit(&old_text, &self.text, range, new_text);
             if self.emit_events || self.replaying_history {
@@ -4810,7 +4810,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         self.display_map
             .adjust_folds_for_edit(&old_text, &range, new_text);
         self.display_map
-            .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
+            .on_text_changed(&self.text, &range, new_text.len(), cx);
 
         let edit = if mask_changed {
             Self::full_input_edit(&old_text, &self.text)
@@ -4944,7 +4944,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         self.display_map
             .adjust_folds_for_edit(&old_text, &range, new_text);
         self.display_map
-            .on_text_changed(&self.text, &range, &Rope::from(new_text), cx);
+            .on_text_changed(&self.text, &range, new_text.len(), cx);
 
         self.mode.update_highlighter::<M>(
             super::mode::HighlighterUpdate {
