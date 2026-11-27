@@ -304,6 +304,8 @@ impl LineItem {
 /// Most lines fit on one row, so runs of them share one entry. A per-line entry would cost
 /// ~100 bytes a line, which dwarfs the text itself in multi-million-line buffers.
 const MAX_PLAIN_RUN: usize = 256;
+/// Lines shaped before the layout cache is dropped; it otherwise only clears at frame end.
+const LAYOUT_CACHE_LINES: usize = 4096;
 
 /// Consecutive lines that each take exactly one row with no indent.
 #[derive(Debug, Clone)]
@@ -641,7 +643,9 @@ impl TextWrapper {
         if !reuse_widths {
             measurements.borrow_mut().clear();
         }
-        let text_system = gpui::WindowTextSystem::new(cx.text_system().clone());
+        let shared_text_system = cx.text_system().clone();
+        let mut text_system = gpui::WindowTextSystem::new(shared_text_system.clone());
+        let mut shaped_lines = 0;
         let font = self.font.clone();
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
@@ -675,6 +679,10 @@ impl TextWrapper {
                     offset = range.end;
                 }
                 if fragments.is_empty() {
+                    shaped_lines += 1;
+                    if shaped_lines % LAYOUT_CACHE_LINES == 0 {
+                        text_system = gpui::WindowTextSystem::new(shared_text_system.clone());
+                    }
                     return measured_wrap(line_str, wrap_width, wrapping_indent, |text| {
                         measurements.borrow_mut().measure(text, || {
                             let layout = text_system.layout_line(
