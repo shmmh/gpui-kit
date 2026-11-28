@@ -108,6 +108,33 @@ fn measured_wrap_boundaries(
 }
 
 /// Preserve the measured comparisons that make these breaks valid at nearby widths.
+/// The widest printable ASCII glyph, padded for kerning; `None` if any advance is unknown.
+fn widest_ascii_glyph(
+    text_system: &gpui::TextSystem,
+    font: &gpui::Font,
+    font_size: Pixels,
+) -> Option<Pixels> {
+    let font_id = text_system.resolve_font(font);
+    let mut widest = px(0.);
+    for ch in ' '..='~' {
+        widest = widest.max(text_system.advance(font_id, font_size, ch).ok()?.width);
+    }
+    Some(widest * 1.1)
+}
+
+/// An upper bound on an ASCII line's width, so lines that clearly fit skip shaping.
+fn ascii_width_bound(line: &str, widest_glyph: Pixels, tab_stop: Pixels) -> Option<Pixels> {
+    let mut width = px(0.);
+    for byte in line.bytes() {
+        width += match byte {
+            b'\t' => tab_stop,
+            b' '..=b'~' => widest_glyph,
+            _ => return None,
+        };
+    }
+    Some(width)
+}
+
 fn measured_wrap(
     text: &str,
     width: Pixels,
@@ -650,6 +677,7 @@ impl TextWrapper {
         let font_size = self.font_size;
         let wrapping_indent = self.wrapping_indent;
         let tab_stop = tab_stop_width(&text_system, &font, font_size, self.tab_size);
+        let widest_glyph = widest_ascii_glyph(&shared_text_system, &font, font_size);
         self.update_lines(
             changed_text,
             range,
@@ -679,6 +707,12 @@ impl TextWrapper {
                     offset = range.end;
                 }
                 if fragments.is_empty() {
+                    if let Some(bound) =
+                        widest_glyph.and_then(|glyph| ascii_width_bound(line_str, glyph, tab_stop))
+                        && bound <= wrap_width
+                    {
+                        return MeasuredWrap::fits_within(bound);
+                    }
                     shaped_lines += 1;
                     if shaped_lines % LAYOUT_CACHE_LINES == 0 {
                         text_system = gpui::WindowTextSystem::new(shared_text_system.clone());
@@ -827,9 +861,7 @@ impl TextWrapper {
 
         // To add the new lines.
         let new_start_row = changed_text.offset_to_point(range.start).row;
-        let new_end_row = changed_text
-            .offset_to_point(range.start + new_len)
-            .row;
+        let new_end_row = changed_text.offset_to_point(range.start + new_len).row;
 
         let mut new_lines: Vec<LineEntry> = Vec::new();
         let wrap_width = self.wrap_width;
@@ -1856,28 +1888,26 @@ mod tests {
     fn test_wrap_row_buffer_line_boundaries() {
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         wrapper.text = Rope::from("aa\nbbbb\nc");
-        wrapper.lines = lines_tree(
-            vec![
-                LineItem {
-                    len: 2,
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..2],
-                    valid_widths: WidthRange::empty(),
-                },
-                LineItem {
-                    len: 4,
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..2, 2..4],
-                    valid_widths: WidthRange::empty(),
-                },
-                LineItem {
-                    len: 1,
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..1],
-                    valid_widths: WidthRange::empty(),
-                },
-            ],
-        );
+        wrapper.lines = lines_tree(vec![
+            LineItem {
+                len: 2,
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..2],
+                valid_widths: WidthRange::empty(),
+            },
+            LineItem {
+                len: 4,
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..2, 2..4],
+                valid_widths: WidthRange::empty(),
+            },
+            LineItem {
+                len: 1,
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..1],
+                valid_widths: WidthRange::empty(),
+            },
+        ]);
 
         assert_eq!(wrapper.lines_count(), 3);
         assert_eq!(wrapper.len(), 4);
@@ -1947,7 +1977,9 @@ mod tests {
     fn edit_and_compare(wrap_after: usize) {
         let mut seed = 7u64;
         let mut next = move |max: usize| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (seed >> 33) as usize % max.max(1)
         };
         let mut wrap = |line: &str, _: Pixels, _: usize| {
@@ -1975,7 +2007,12 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             text.replace(start..end, &inserted);
-            wrapper._update(&text, &(start..end), &Rope::from(inserted.as_str()), &mut wrap);
+            wrapper._update(
+                &text,
+                &(start..end),
+                &Rope::from(inserted.as_str()),
+                &mut wrap,
+            );
 
             let mut fresh = TextWrapper::new(test_font(), px(14.), Some(px(10.)));
             fresh._update(&text, &(0..text.len()), &text, &mut wrap);
@@ -2094,22 +2131,20 @@ mod tests {
     fn a_wrap_boundary_offset_resolves_to_the_row_the_caret_is_drawn_on() {
         let mut wrapper = TextWrapper::new(test_font(), px(14.), None);
         wrapper.text = Rope::from("first line\nthis one wraps");
-        wrapper.lines = lines_tree(
-            vec![
-                LineItem {
-                    len: Rope::from("first line").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..10],
-                    valid_widths: WidthRange::empty(),
-                },
-                LineItem {
-                    len: Rope::from("this one wraps").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..9, 9..14],
-                    valid_widths: WidthRange::empty(),
-                },
-            ],
-        );
+        wrapper.lines = lines_tree(vec![
+            LineItem {
+                len: Rope::from("first line").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..10],
+                valid_widths: WidthRange::empty(),
+            },
+            LineItem {
+                len: Rope::from("this one wraps").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..9, 9..14],
+                valid_widths: WidthRange::empty(),
+            },
+        ]);
 
         // Offset 20 is the wrap boundary of the second buffer line: 11 (line start) + 9.
         // It is the last offset of wrap row 1 and the first of wrap row 2 at the same time, so
@@ -2150,38 +2185,36 @@ mod tests {
         wrapper.text = Rope::from(
             "Hello, 世界!\r\nThis is second line.\nThis is third line.\n这里是第 4 行。",
         );
-        wrapper.lines = lines_tree(
-            vec![
-                // range: 0..15
-                LineItem {
-                    len: Rope::from("Hello, 世界!\r").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..15],
-                    valid_widths: WidthRange::empty(),
-                },
-                // range: 16..36
-                LineItem {
-                    len: Rope::from("This is second line.\n").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..10, 10..20],
-                    valid_widths: WidthRange::empty(),
-                },
-                // range: 37..56
-                LineItem {
-                    len: Rope::from("This is third line.\n").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
-                    valid_widths: WidthRange::empty(),
-                },
-                // range: 57..79
-                LineItem {
-                    len: Rope::from("这里是第 4 行。").len(),
-                    indent: 0,
-                    wrapped_lines: smallvec::smallvec![0..22],
-                    valid_widths: WidthRange::empty(),
-                },
-            ],
-        );
+        wrapper.lines = lines_tree(vec![
+            // range: 0..15
+            LineItem {
+                len: Rope::from("Hello, 世界!\r").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..15],
+                valid_widths: WidthRange::empty(),
+            },
+            // range: 16..36
+            LineItem {
+                len: Rope::from("This is second line.\n").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..10, 10..20],
+                valid_widths: WidthRange::empty(),
+            },
+            // range: 37..56
+            LineItem {
+                len: Rope::from("This is third line.\n").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..9, 9..15, 15..20],
+                valid_widths: WidthRange::empty(),
+            },
+            // range: 57..79
+            LineItem {
+                len: Rope::from("这里是第 4 行。").len(),
+                indent: 0,
+                wrapped_lines: smallvec::smallvec![0..22],
+                valid_widths: WidthRange::empty(),
+            },
+        ]);
 
         assert_eq!(
             wrapper.offset_to_display_point(12),

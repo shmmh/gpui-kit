@@ -71,6 +71,17 @@ pub(super) struct MeasuredWrap {
 }
 
 impl MeasuredWrap {
+    /// A line known to be at most `bound` wide fits every width from `bound` up, unbroken.
+    pub(super) fn fits_within(bound: Pixels) -> Self {
+        Self {
+            boundaries: Vec::new(),
+            valid_widths: WidthRange {
+                minimum: bound,
+                maximum: Pixels::MAX,
+            },
+        }
+    }
+
     /// Preserve a result for which no measured reuse interval is available.
     pub(super) fn uncached(boundaries: Vec<Boundary>) -> Self {
         Self {
