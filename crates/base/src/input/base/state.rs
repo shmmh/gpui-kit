@@ -1116,7 +1116,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Install the parser/highlighter adapter used by code-editor mode.
+    /// Install the parser/highlighter adapter used by code-editor mode. Languages it returns
+    /// `None` for fall back to the default adapter.
     pub fn set_highlighter_factory(
         &mut self,
         factory: InputHighlighterFactory,
