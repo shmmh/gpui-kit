@@ -367,7 +367,7 @@ impl DisplayMap {
 
     /// Get the line item by buffer row index.
     #[inline]
-    pub(crate) fn line(&self, row: usize) -> Option<&LineItem> {
+    pub(crate) fn line(&self, row: usize) -> Option<LineItem> {
         self.wrap_map.line(row)
     }
 
