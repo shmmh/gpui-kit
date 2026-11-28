@@ -48,7 +48,7 @@ pub(crate) enum LayoutMode {
         indent_guides: bool,
         folding: bool,
         highlighter: Rc<RefCell<Option<Box<dyn InputHighlighter>>>>,
-        highlighter_factory: Option<InputHighlighterFactory>,
+        highlighter_factory: HighlighterFactories,
         diagnostics: DiagnosticSet,
         /// Automatic delimiter ranges, adjusted with document edits.
         auto_closed_pairs: super::auto_close::AutoClosedPairs,
@@ -82,7 +82,7 @@ impl LayoutMode {
             tab: TabSize::default(),
             language: Box::new(language),
             highlighter: Rc::new(RefCell::new(None)),
-            highlighter_factory: None,
+            highlighter_factory: Default::default(),
             line_number: true,
             indent_guides: true,
             folding: true,
@@ -291,7 +291,7 @@ impl LayoutMode {
                 if !update.force && highlighter.borrow().is_some() {
                     return;
                 }
-                if !ensure_highlighter(highlighter, highlighter_factory.as_ref(), language) {
+                if !ensure_highlighter(highlighter, highlighter_factory, language) {
                     return;
                 }
 
@@ -327,7 +327,7 @@ impl LayoutMode {
         else {
             return;
         };
-        if !ensure_highlighter(highlighter, highlighter_factory.as_ref(), language) {
+        if !ensure_highlighter(highlighter, highlighter_factory, language) {
             return;
         }
         M::drive_highlighter_batch(highlighter, edits, *folding, window, cx);
@@ -363,7 +363,7 @@ impl LayoutMode {
             ..
         } = self
         {
-            *highlighter_factory = Some(factory);
+            highlighter_factory.app = Some(factory);
             *highlighter.borrow_mut() = None;
         }
     }
@@ -374,25 +374,35 @@ impl LayoutMode {
             ..
         } = self
         {
-            if highlighter_factory.is_none() {
-                *highlighter_factory = Some(factory);
+            if highlighter_factory.default.is_none() {
+                highlighter_factory.default = Some(factory);
             }
         }
     }
 }
 
-/// Create the highlighter from the factory if there is none yet. Returns
+/// The application's highlighter factory, and the default one it falls back to for languages
+/// it declines.
+#[derive(Default, Clone)]
+pub(crate) struct HighlighterFactories {
+    app: Option<InputHighlighterFactory>,
+    default: Option<InputHighlighterFactory>,
+}
+
+/// Create the highlighter from the factories if there is none yet. Returns
 /// whether one is installed.
 fn ensure_highlighter(
     highlighter: &RefCell<Option<Box<dyn InputHighlighter>>>,
-    highlighter_factory: Option<&InputHighlighterFactory>,
+    factories: &HighlighterFactories,
     language: &EditorLanguage,
 ) -> bool {
     let mut highlighter = highlighter.borrow_mut();
-    if highlighter.is_none()
-        && let Some(factory) = highlighter_factory
-    {
-        *highlighter = factory(&language.name());
+    if highlighter.is_none() {
+        let name = language.name();
+        *highlighter = [&factories.app, &factories.default]
+            .into_iter()
+            .flatten()
+            .find_map(|factory| factory(&name));
     }
     highlighter.is_some()
 }
@@ -459,7 +469,7 @@ mod tests {
             tab: Default::default(),
             language: Box::default(),
             highlighter: Default::default(),
-            highlighter_factory: None,
+            highlighter_factory: Default::default(),
             diagnostics: DiagnosticSet::new(&Rope::new()),
             auto_closed_pairs: Default::default(),
             auto_close: false,
